@@ -68,10 +68,29 @@ _pk_zshexit() {
 _pk_setup() {
   [[ -o interactive ]] || return 0
   [[ -z "${PK_DISABLE_SESSION:-}" ]] || return 0
-  [[ -z "${PK_TERMINAL_SESSION_ID:-}" ]] || return 0
   typeset -g _pk_bin=__PK_EXECUTABLE__
   typeset -g _pk_plugin="$HOME/.config/pk/shell/pk.zsh"
+  _pk_check_once
   [[ -x "$_pk_bin" ]] || return 0
+  _pk_track_session
+}
+
+_pk_check_once() {
+  [[ "${_pk_check_pid:-}" != "$$" ]] || return 0
+  typeset -g _pk_check_pid="$$"
+  setopt localoptions nobgnice
+  _pk_check &!
+}
+
+_pk_check() {
+  [[ -r "$_pk_plugin" ]] || return 0
+  "$_pk_bin" __check >/dev/null 2>&1 && return 0
+  [[ -r "$_pk_plugin" ]] || return 0
+  print -u2 -r -- "pk: background cleanup needs attention; run pk status"
+}
+
+_pk_track_session() {
+  [[ -z "${PK_TERMINAL_SESSION_ID:-}" ]] || return 0
   autoload -Uz add-zsh-hook || return 0
   PK_TERMINAL_SESSION_ID="$("$_pk_bin" __session-id 2>/dev/null)"
   export PK_TERMINAL_SESSION_ID

@@ -27,6 +27,96 @@ func TestZshPromptRecordsCommandCompletion(t *testing.T) {
 	}
 }
 
+func TestZshStartupChecksOnceAndStaysQuiet(t *testing.T) {
+	installer, eventsPath := zshFixture(t)
+	runZshScript(t, installer, eventsPath, "source \"$1\"\nsource \"$1\"", "")
+	events := readFile(t, eventsPath)
+	if strings.Count(events, "__check\n") != 1 {
+		t.Fatalf("expected one startup check, got:\n%s", events)
+	}
+}
+
+func TestZshStartupCheckDoesNotBlockShell(t *testing.T) {
+	installer, eventsPath := zshFixture(t)
+	t.Setenv("PK_TEST_CHECK_READY", eventsPath+".ready")
+	script := "source \"$1\"\nprint -r -- ready > \"$PK_TEST_CHECK_READY\""
+	runZshScript(t, installer, eventsPath, script, "")
+	if !strings.Contains(readFile(t, eventsPath), "__check\n") {
+		t.Fatal("startup did not check the service")
+	}
+}
+
+func TestZshStartupCheckWarnsOnceWhenStopped(t *testing.T) {
+	installer, eventsPath := zshFixture(t)
+	t.Setenv("PK_TEST_CHECK_STATUS", "1")
+	command := zshScriptCommand(t, installer, eventsPath, "source \"$1\"\nsource \"$1\"", "")
+	assertZshStartupWarning(t, command)
+}
+
+func TestZshStartupWarnsWhenExecutableIsMissing(t *testing.T) {
+	installer, eventsPath := zshFixture(t)
+	if err := os.Remove(installer.Executable); err != nil {
+		t.Fatal(err)
+	}
+	command := zshScriptCommand(t, installer, eventsPath, `source "$1"`, "")
+	assertZshStartupWarning(t, command)
+}
+
+func TestZshStartupRetriesSessionSetup(t *testing.T) {
+	installer, eventsPath := zshFixture(t)
+	t.Setenv("PK_TEST_SESSION_ID_FAIL", "1")
+	script := "source \"$1\"\nexport PK_TEST_SESSION_ID_FAIL=0\nsource \"$1\""
+	runZshScript(t, installer, eventsPath, script, "")
+	events := readFile(t, eventsPath)
+	assertZshEventCount(t, events, "session.start", 1)
+	if strings.Count(events, "__check\n") != 1 {
+		t.Fatalf("expected one startup check, got:\n%s", events)
+	}
+}
+
+func assertZshStartupWarning(t *testing.T, command *exec.Cmd) {
+	t.Helper()
+	var stdout, stderr strings.Builder
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Run(); err != nil {
+		t.Fatal(err)
+	}
+	message := stderr.String()
+	valid := stdout.Len() == 0 && strings.Contains(message, "pk status")
+	oneLine := strings.Count(message, "\n") == 1
+	unexpected := !valid || !oneLine
+	if unexpected {
+		t.Fatalf("stdout=%q stderr=%q", stdout.String(), message)
+	}
+}
+
+func TestZshStartupCheckRespectsDisabledShell(t *testing.T) {
+	installer, eventsPath := zshFixture(t)
+	command := zshScriptCommand(t, installer, eventsPath, `source "$1"`, "")
+	command.Env = append(command.Env, "PK_DISABLE_SESSION=1")
+	assertZshScript(t, command)
+	assertFileMissing(t, eventsPath)
+}
+
+func TestZshStartupCheckSkipsNoninteractiveShell(t *testing.T) {
+	installer, eventsPath := zshFixture(t)
+	command := zshScriptCommand(t, installer, eventsPath, `source "$1"`, "")
+	command.Args[1] = "-df"
+	assertZshScript(t, command)
+	assertFileMissing(t, eventsPath)
+}
+
+func TestZshStartupChecksInheritedSessions(t *testing.T) {
+	installer, eventsPath := zshFixture(t)
+	command := zshScriptCommand(t, installer, eventsPath, `source "$1"`, "")
+	command.Env = append(command.Env, "PK_TERMINAL_SESSION_ID=inherited")
+	assertZshScript(t, command)
+	events := readFile(t, eventsPath)
+	if events != "__check\n" {
+		t.Fatalf("expected only a startup check, got %q", events)
+	}
+}
+
 func zshFixture(t *testing.T) (ShellInstaller, string) {
 	t.Helper()
 	installer := testInstaller(t)
@@ -53,14 +143,23 @@ func runZshScript(
 	extra string,
 ) {
 	t.Helper()
+	assertZshScript(t, zshScriptCommand(t, installer, eventsPath, script, extra))
+}
+
+func zshScriptCommand(
+	t *testing.T,
+	installer ShellInstaller,
+	eventsPath, script, extra string,
+) *exec.Cmd {
+	t.Helper()
 	zsh := requireZsh(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	pluginPath := installer.PluginPath()
 	args := []string{"-dfi", "-c", script, "pk-test", pluginPath, extra}
 	command := exec.CommandContext(ctx, zsh, args...)
 	command.Env = zshEnvironment(installer.Home, eventsPath)
-	assertZshScript(t, command)
+	return command
 }
 
 func zshEnvironment(home string, eventsPath string) []string {
@@ -140,10 +239,21 @@ func assertZshEventCount(t *testing.T, events string, kind string, expected int)
 const zshFixtureBinary = `#!/bin/sh
 set -eu
 if [ "$1" = "__session-id" ]; then
+  [ "${PK_TEST_SESSION_ID_FAIL:-0}" = "1" ] && exit 1
   printf '%s\n' test-session
   exit 0
 fi
 printf '%s\n' "$*" >> "$PK_TEST_EVENT_LOG"
+if [ "$1" = "__check" ]; then
+  if [ -n "${PK_TEST_CHECK_READY:-}" ]; then
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+      [ -f "$PK_TEST_CHECK_READY" ] && exit 0
+      /bin/sleep 0.1
+    done
+    exit 1
+  fi
+  exit "${PK_TEST_CHECK_STATUS:-0}"
+fi
 `
 
 const zshPromptScript = `source "$1"
@@ -164,7 +274,6 @@ func TestInstallWritesPluginAndZshrcLine(t *testing.T) {
 	assertFileContains(t, installer.PluginPath(), "__session")
 	assertFileContains(t, installer.PluginPath(), "--tab-id")
 	assertFileContains(t, installer.PluginPath(), "--window-id")
-	assertFileMissingText(t, installer.PluginPath(), "&!")
 	assertFileContains(t, installer.ZshrcPath(), installer.SourceLine())
 	assertMode(t, installer.PluginPath(), pluginMode)
 }
@@ -260,14 +369,6 @@ func assertFileContains(t *testing.T, path string, expected string) {
 	data := readFile(t, path)
 	if !strings.Contains(data, expected) {
 		t.Fatalf("%s missing %q:\n%s", path, expected, data)
-	}
-}
-
-func assertFileMissingText(t *testing.T, path string, unexpected string) {
-	t.Helper()
-	data := readFile(t, path)
-	if strings.Contains(data, unexpected) {
-		t.Fatalf("%s contains %q:\n%s", path, unexpected, data)
 	}
 }
 

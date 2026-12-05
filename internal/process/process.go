@@ -46,6 +46,10 @@ type systemProcess interface {
 	TimesWithContext(context.Context) (*cpu.TimesStat, error)
 }
 
+type nativeProcess struct {
+	*process.Process
+}
+
 var listProcesses = process.ProcessesWithContext
 
 func NewLister() *GopsutilLister {
@@ -57,7 +61,8 @@ func CreateTime(ctx context.Context, pid int32) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("opening process %d: %w", pid, err)
 	}
-	createTime, err := proc.CreateTimeWithContext(ctx)
+	native := nativeProcess{proc}
+	createTime, err := native.CreateTimeWithContext(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("reading process %d create time: %w", pid, err)
 	}
@@ -100,7 +105,8 @@ func (l *GopsutilLister) snapshot(ctx context.Context, procs []*process.Process)
 	result := make([]Process, 0, len(procs))
 	samples := make(map[int32]cpuSample, len(procs))
 	for _, p := range procs {
-		info, err := getProcessInfo(ctx, p.Pid, p)
+		native := nativeProcess{p}
+		info, err := getProcessInfo(ctx, p.Pid, native)
 		if err != nil {
 			continue
 		}
