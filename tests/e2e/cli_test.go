@@ -112,7 +112,7 @@ func runCLI(t *testing.T, args ...string) commandResult {
 }
 
 func TestRootHelpIsSafe(t *testing.T) {
-	result := runCLI(t)
+	result := runCLI(t, "help")
 
 	if result.err != nil {
 		t.Fatalf("root help failed: %v\n%s", result.err, result.stderr)
@@ -201,6 +201,9 @@ func TestCommandHelpRoutes(t *testing.T) {
 		args     []string
 		expected string
 	}{
+		{args: []string{"--help"}, expected: "pk tracks local terminal sessions"},
+		{args: []string{"start", "--help"}, expected: "Usage: pk start"},
+		{args: []string{"help", "start"}, expected: "Usage: pk start"},
 		{args: []string{"scan", "--help"}, expected: "Usage: pk scan"},
 		{args: []string{"help", "cleanup"}, expected: "Usage: pk cleanup"},
 		{args: []string{"cleanup", "--apply", "--help"}, expected: "Usage: pk cleanup"},
@@ -347,12 +350,35 @@ case "$*" in
 esac
 `
 
+func TestStartupAliasesInstallService(t *testing.T) {
+	t.Setenv("ZDOTDIR", t.TempDir())
+	for _, args := range [][]string{nil, {"start"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			tool, servicePath := serviceFixture(t)
+			home := t.TempDir()
+			binDir := t.TempDir()
+			writeExecutable(t, filepath.Join(binDir, tool), fakeServiceTool)
+			t.Setenv("HOME", home)
+			t.Setenv("ZDOTDIR", home)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+			t.Setenv("PATH", binDir)
+			result := runCLI(t, args...)
+			if result.err != nil {
+				t.Fatalf("startup failed: %v\n%s", result.err, result.stderr)
+			}
+			assertFileContains(t, servicePath(home), "__daemon")
+			assertFileContains(t, filepath.Join(home, ".zshrc"), "pk.zsh")
+		})
+	}
+}
+
 func TestEnableDisablePreservesSavedIgnoresAndHistory(t *testing.T) {
 	tool, servicePath := serviceFixture(t)
 	home := t.TempDir()
 	binDir := t.TempDir()
 	writeExecutable(t, filepath.Join(binDir, tool), fakeServiceTool)
 	t.Setenv("HOME", home)
+	t.Setenv("ZDOTDIR", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("PATH", binDir)
 	for _, args := range [][]string{{"ignore", "postgres"}, {"enable"}, {"enable"}, {"disable"}, {"disable"}} {

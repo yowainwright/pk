@@ -86,6 +86,9 @@ func TestSettingsRejectAmbiguousArguments(t *testing.T) {
 
 func TestCommandsRejectUnexpectedArgumentsBeforeActing(t *testing.T) {
 	cases := [][]string{
+		{"start", "extra"},
+		{"start", "--apply"},
+		{"__check", "extra"},
 		{"cleanup", "--apply", "typo", "--protected", "node"},
 		{"cleanup", "--apply", "--", "--protected", "node"},
 		{"scan", "extra"},
@@ -265,19 +268,89 @@ func TestRunPrintsInjectedVersion(t *testing.T) {
 	}
 }
 
-func TestRunWithoutArgsWritesHelp(t *testing.T) {
+func TestRunWithoutArgsStartsBackgroundCleanup(t *testing.T) {
 	deps := commandDeps(t)
 	var out bytes.Buffer
+	requireNoError(t, deps.run(nil, &out))
+	if !deps.background.installed {
+		t.Fatal("bare pk did not enable background cleanup")
+	}
+	assertMainOutputContains(t, out.String(), "Starts at login")
+}
 
-	err := deps.run(nil, &out)
-	if err != nil {
-		t.Fatalf("run help: %v", err)
+func TestRunStartEnablesBackgroundCleanup(t *testing.T) {
+	deps := commandDeps(t)
+	requireNoError(t, deps.run([]string{"start"}, io.Discard))
+	if !deps.background.installed {
+		t.Fatal("start did not enable background cleanup")
 	}
-	if !strings.Contains(out.String(), "pk tracks local terminal sessions") {
-		t.Fatalf("unexpected help output %q", out.String())
+}
+
+func TestStartupHelpDoesNotEnableCleanup(t *testing.T) {
+	cases := [][]string{{"help"}, {"--help"}, {"-h"}, {"help", "start"}, {"start", "--help"}}
+	for _, args := range cases {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			deps := commandDeps(t)
+			var out bytes.Buffer
+			requireNoError(t, deps.run(args, &out))
+			assertMainOutputContains(t, out.String(), "Usage:")
+			if deps.background.installed {
+				t.Fatal("help enabled background cleanup")
+			}
+		})
 	}
-	if deps.cfg != nil {
-		t.Fatal("expected help not to start the monitor")
+}
+
+func TestStartupReturnsServiceErrors(t *testing.T) {
+	for _, args := range [][]string{nil, {"start"}} {
+		deps := commandDeps(t)
+		expected := errors.New("service unavailable")
+		deps.background.err = expected
+		if err := deps.run(args, io.Discard); !errors.Is(err, expected) {
+			t.Fatalf("pk %v: expected service error, got %v", args, err)
+		}
+	}
+}
+
+func TestExplicitEmptyCommandDoesNotStartCleanup(t *testing.T) {
+	for _, args := range [][]string{{""}, {"", "typo"}, {"--"}} {
+		deps := commandDeps(t)
+		if err := deps.run(args, io.Discard); err == nil {
+			t.Fatalf("accepted an empty command: %q", args)
+		}
+		if deps.background.installed {
+			t.Fatal("empty command enabled background cleanup")
+		}
+	}
+}
+
+func TestShellCheckIsQuietWhenActive(t *testing.T) {
+	deps := commandDeps(t)
+	deps.background.status = "active"
+	var out bytes.Buffer
+	requireNoError(t, deps.run([]string{"__check"}, &out))
+	unexpected := out.Len() != 0 || deps.background.installed
+	if unexpected {
+		t.Fatalf("health check wrote output or enabled cleanup: %q", out.String())
+	}
+}
+
+func TestShellCheckRejectsInactiveService(t *testing.T) {
+	deps := commandDeps(t)
+	if err := deps.run([]string{"__check"}, io.Discard); err == nil {
+		t.Fatal("health check accepted an inactive service")
+	}
+	if deps.background.installed {
+		t.Fatal("health check enabled cleanup")
+	}
+}
+
+func TestShellCheckReturnsActivityErrors(t *testing.T) {
+	deps := commandDeps(t)
+	expected := errors.New("service activity unavailable")
+	deps.background.err = expected
+	if err := deps.run([]string{"__check"}, io.Discard); !errors.Is(err, expected) {
+		t.Fatalf("expected service activity error, got %v", err)
 	}
 }
 
