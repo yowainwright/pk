@@ -159,6 +159,9 @@ func newApplication(
 }
 
 func (a application) run(args []string) error {
+	if len(args) == 0 {
+		return a.runEnable()
+	}
 	handled, err := runInformational(args, a.ui)
 	if handled {
 		return err
@@ -180,7 +183,8 @@ func (a application) dispatch(command string, args []string) error {
 
 func validateCommandArguments(command string, args []string) error {
 	switch command {
-	case "obs", "uninstall", "status", "doctor", "enable", "disable", "__session-id":
+	case "obs", "uninstall", "status", "doctor", "start", "enable", "disable",
+		"__session-id", "__check":
 		if len(args) != 0 {
 			return fmt.Errorf("%s does not accept arguments", command)
 		}
@@ -190,7 +194,7 @@ func validateCommandArguments(command string, args []string) error {
 
 func (a application) dispatchSettings(command string, args []string) error {
 	switch command {
-	case "enable":
+	case "start", "enable":
 		return a.runEnable()
 	case "disable":
 		return a.runDisable()
@@ -234,6 +238,8 @@ func (a application) dispatchUtility(command string, args []string) error {
 		return a.runSession(args)
 	case "__session-id":
 		return a.runSessionID()
+	case "__check":
+		return a.runShellCheck()
 	default:
 		return fmt.Errorf("unknown command %q", command)
 	}
@@ -600,6 +606,23 @@ func (a application) runStatus() error {
 		return err
 	}
 	return a.ui.Value(status)
+}
+
+func (a application) runShellCheck() error {
+	ctx, cancel := context.WithTimeout(a.ctx, time.Second)
+	defer cancel()
+	manager, err := a.deps.newBackground()
+	if err != nil {
+		return operationError("opening background manager", err)
+	}
+	state, err := manager.Activity(ctx)
+	if err != nil {
+		return operationError("checking background cleanup", err)
+	}
+	if state != "active" {
+		return fmt.Errorf("background cleanup is not running")
+	}
+	return nil
 }
 
 func (a application) runObs() error {

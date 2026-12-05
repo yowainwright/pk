@@ -11,9 +11,12 @@ import (
 const rootUsage = `pk tracks local terminal sessions and cleans up ghost processes.
 
 Usage:
-  pk <command> [options]
+  pk [command] [options]
+
+Running pk without a command starts background cleanup and enables startup at login.
 
 Commands:
+  start                Start background cleanup and enable startup at login
   scan                 Preview matching processes
   cleanup              Preview process and container cleanup
   monitor              Preview CPU and memory threshold monitoring
@@ -65,6 +68,12 @@ const installUsage = `Usage: pk install --apply
 Installs the supervised daemon and zsh lifecycle plugin for the current user.
 The explicit --apply flag is required because the daemon can terminate
 processes after session lifecycle signals.
+`
+
+const startUsage = `Usage: pk start
+
+Starts automatic background cleanup and enables startup at login.
+Open a new zsh tab to begin tracking. Running pk without arguments does the same.
 `
 
 const enableUsage = `Usage: pk enable
@@ -149,7 +158,7 @@ func readBuildVersion() (string, bool) {
 
 func helpTopic(args []string) (string, bool) {
 	if len(args) == 0 {
-		return "", true
+		return "", false
 	}
 	if args[0] == "help" {
 		return strings.Join(args[1:], " "), true
@@ -206,6 +215,8 @@ func usageForTopic(topic string) (string, bool) {
 
 func settingsUsage(topic string) (string, bool) {
 	switch topic {
+	case "start":
+		return startUsage, true
 	case "enable":
 		return enableUsage, true
 	case "disable":
