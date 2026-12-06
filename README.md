@@ -19,21 +19,25 @@ Step 1. Install pk.
 brew install yowainwright/tap/pk
 ```
 
-Step 2. apply it.
+Step 2. Start pk.
 ```sh
-pk install --apply
+pk
 ```
 
 Step 3. Open a new zsh tab. That's it!
 
 ## What's going on under the hood?
 
-`pk install --apply` starts the background service and adds a hook to your
-`.zshrc`. The `--apply` flag allows pk to stop tracked processes automatically.
+`pk` starts background cleanup, enables startup at login, and adds a hook to your
+`.zshrc`. `pk start` does the same. The service can stop tracked processes automatically.
 
 Background cleanup runs through launchd on macOS or user systemd on Linux.
 Session tracking uses the [interactive zsh hook](internal/service/pk.zsh).
 See the [service setup](internal/service).
+
+Each new interactive zsh shell checks the service in the background. Healthy
+checks stay silent; a stopped or unavailable service produces one brief warning
+pointing to `pk status`. `pk disable` removes the service and shell hook.
 
 ## Install
 
@@ -47,29 +51,38 @@ To install from a checkout of this repository instead of Homebrew:
 
 ```sh
 go install ./cmd/pk
-pk install --apply
+pk
 ```
 
 ## Why pk exists
 
 Coding agents often start dev servers, test watchers, and other processes that
-can outlive the work they were started for. This takes processing power from your computer! Finding and kill background processes that are no longer used can help. pk aims to make this thoughtless with a simple api. Feedback welcome!
+can outlive the work they were started for. This takes processing power from your computer! Finding and killing background processes that are no longer used can help. pk aims to make cleanup automatic with a simple API. Feedback welcome!
 
 ```text
 Open a zsh tab → run your tools → close the tab → pk cleans up leftovers
 ```
 
-Once applied via `pk install --apply` pk runs quietly in the background.
+Once started with `pk`, it runs quietly in the background.
 You can check what it is tracking with
 `pk obs` and read cleanup records with `pk history`.
 
 ## Commands
 
-Run `pk <command> [options]`.
+Run `pk` to start background cleanup, or `pk <command> [options]` for other commands.
+
+### `pk start`
+
+`pk start` starts background cleanup and enables startup at login, just like `pk`
+without arguments. Open a new zsh tab to begin tracking.
+
+```sh
+pk start
+```
 
 ### `pk scan`
 
-`pk scan` inspects processes; their PIDs, proposed actions, confidence,
+`pk scan` lists processes with their PIDs, proposed actions, confidence,
 and reasons. A `kill` action in this output is a proposal; scanning never sends
 signals.
 
@@ -120,7 +133,8 @@ pk monitor --cpu 90 --mem 4096 --grace 1m --apply
 
 ### pk install
 
-`pk install` installs and starts the background service for the current user. `--apply` is required because the service can stop tracked leftovers.
+`pk install --apply` is a compatibility alias for `pk start`. This older command
+requires `--apply` because the service can stop tracked leftovers.
 
 ```sh
 pk install --apply
@@ -143,11 +157,11 @@ To also remove an installation made through Homebrew:
 brew uninstall yowainwright/tap/pk
 ```
 
-## pk api args
+## Status and configuration
 
 ### `pk status`
 
-`pk status` Show the operating system's status for the installed background service. On
+`pk status` shows the operating system's status for the installed background service. On
 macOS, this includes the launchd service details.
 
 Use [doctor](#pk-doctor) for a shorter report or [obs](#pk-obs) for tracking counts.
@@ -207,7 +221,7 @@ The report leaves out paths, commands, process details, and audit contents.
 ### `pk help`
 
 `pk help` shows the command list, or a usage summary for one command.
-Running `pk` with no arguments also shows the command list.
+Use `pk --help` or `pk -h` to show the command list without starting cleanup.
 
 ```sh
 pk help
@@ -216,7 +230,7 @@ pk help cleanup
 
 ### `pk enable`
 
-`pk enable` starts pk.
+`pk enable` is an alias for `pk start`.
 
 ```sh
 pk enable
@@ -252,7 +266,7 @@ Built-in protections remain.
 pk unignore postgres
 ```
 
-## pk api opts
+## Options
 
 Put command options after the command name. `--color` can go before or after it.
 These options apply to the command you run; they do not change the configuration

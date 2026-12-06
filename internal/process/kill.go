@@ -7,8 +7,6 @@ import (
 	"os"
 	"syscall"
 	"time"
-
-	gopsutilProcess "github.com/shirou/gopsutil/v4/process"
 )
 
 const defaultPollInterval = 100 * time.Millisecond
@@ -38,13 +36,7 @@ var findProcess = func(pid int32) (processHandle, error) {
 	return os.FindProcess(int(pid))
 }
 
-var readProcessCreateTime = func(ctx context.Context, pid int32) (int64, error) {
-	proc, err := gopsutilProcess.NewProcessWithContext(ctx, pid)
-	if err != nil {
-		return 0, err
-	}
-	return proc.CreateTimeWithContext(ctx)
-}
+var readProcessCreateTime = CreateTime
 
 func NewKiller() *SignalKiller {
 	return &SignalKiller{

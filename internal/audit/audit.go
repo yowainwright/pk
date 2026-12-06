@@ -142,6 +142,7 @@ func ensurePrivateDir(path string) error {
 	if err := os.MkdirAll(path, privateDirMode); err != nil {
 		return err
 	}
+	// #nosec G302 -- This is a directory; 0700 grants traversal only to its owner.
 	return os.Chmod(path, privateDirMode)
 }
 
