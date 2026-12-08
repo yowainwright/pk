@@ -144,8 +144,8 @@ test_publish_tags_pushes_and_dispatches() (
   gh() { printf 'gh %s\n' "$*" >> "$log_path"; }
   PK_RELEASE_VERSION="v0.1.0-rc.1"
   release_publish
-  grep -Fxq "git tag v0.1.0-rc.1" "$log_path"
-  grep -Fxq "git push origin v0.1.0-rc.1" "$log_path"
+  grep -Fxq "git tag -a v0.1.0-rc.1 -m Release v0.1.0-rc.1" "$log_path" || return
+  grep -Fxq "git push origin v0.1.0-rc.1" "$log_path" || return
   grep -Fxq "gh workflow run release.yml --ref main --field tag_name=v0.1.0-rc.1" "$log_path"
 )
 

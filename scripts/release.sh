@@ -225,7 +225,7 @@ release_confirm() {
 }
 
 release_publish() {
-  git tag "$PK_RELEASE_VERSION"
+  git tag -a "$PK_RELEASE_VERSION" -m "Release $PK_RELEASE_VERSION"
   git push origin "$PK_RELEASE_VERSION"
   gh workflow run "$PK_PUBLISH_WORKFLOW" --ref main --field tag_name="$PK_RELEASE_VERSION"
 }

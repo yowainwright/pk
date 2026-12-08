@@ -85,7 +85,7 @@ func assertReleaseScriptPaths(t *testing.T, script string) {
 	assertContains(t, script, `git ls-remote --exit-code --tags origin`)
 	assertContains(t, script, `mise run release-preview`)
 	assertContains(t, script, `release_select_version`)
-	assertContains(t, script, `git tag "$PK_RELEASE_VERSION"`)
+	assertContains(t, script, `git tag -a "$PK_RELEASE_VERSION" -m "Release $PK_RELEASE_VERSION"`)
 	assertContains(t, script, `git push origin "$PK_RELEASE_VERSION"`)
 	assertContains(t, script, `gh workflow run "$PK_PUBLISH_WORKFLOW" --ref main`)
 	assertMissing(t, script, "release"+"-please")
