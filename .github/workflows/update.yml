@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
 
       - name: Update dependencies and open a pull request
-        uses: yowainwright/codependence@34954621fbeda199ca442cd291daea488b441f03 # v1.1.2
+        uses: yowainwright/codependence@ac850703a12251878e93ef4d78d256bca95dbe8e # v1.2.0
         with:
           config: .codependencerc
           targets: go docker github-actions
