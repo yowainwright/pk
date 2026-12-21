@@ -12,12 +12,50 @@ import (
 )
 
 func TestGetProcessInfoMapsMetadata(t *testing.T) {
-	proc, err := getProcessInfo(t.Context(), 9, testSystemProcess())
+	proc, err := NewLister().getProcessInfo(t.Context(), 9, testSystemProcess())
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertProcessIdentity(t, proc)
 	assertProcessMetadata(t, proc)
+}
+
+func TestTrackingKeepsProcessesWithoutMemoryAccess(t *testing.T) {
+	system := testSystemProcess()
+	system.memoryErr = os.ErrPermission
+	proc, err := NewTrackingLister().getProcessInfo(t.Context(), 9, system)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertProcessIdentity(t, proc)
+	missingMetadata := proc.Cwd != system.cwd || proc.CommandLine != system.cmdline
+	if missingMetadata {
+		t.Fatalf("missing audit metadata: %+v", proc)
+	}
+}
+
+func TestTrackingListsOnceWithoutResourceSamples(t *testing.T) {
+	proc := currentGopsutilProcess(t)
+	previous := listProcesses
+	t.Cleanup(func() { listProcesses = previous })
+	calls := 0
+	listProcesses = func(context.Context) ([]*gopsutilProcess.Process, error) {
+		calls++
+		return []*gopsutilProcess.Process{proc}, nil
+	}
+	lister := NewTrackingLister()
+	procs, err := lister.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	oneScan := calls == 1 && len(procs) == 1
+	if !oneScan {
+		t.Fatalf("expected one scan of one process, got %d calls and %+v", calls, procs)
+	}
+	sampled := procs[0].MemoryMB != 0 || lister.samples != nil
+	if sampled {
+		t.Fatal("tracking collected resource samples")
+	}
 }
 
 func TestNewListerReturnsGopsutilLister(t *testing.T) {
@@ -31,7 +69,7 @@ func TestNewListerReturnsGopsutilLister(t *testing.T) {
 func TestGetProcessInfoReadsCurrentProcess(t *testing.T) {
 	proc := currentGopsutilProcess(t)
 
-	info, err := getProcessInfo(context.Background(), proc.Pid, proc)
+	info, err := NewLister().getProcessInfo(context.Background(), proc.Pid, proc)
 	if err != nil {
 		t.Fatalf("get process info: %v", err)
 	}
@@ -57,7 +95,7 @@ func TestGetProcessInfoReturnsNameErrors(t *testing.T) {
 	proc := testSystemProcess()
 	proc.nameErr = errors.New("name denied")
 
-	_, err := getProcessInfo(context.Background(), 42, proc)
+	_, err := NewLister().getProcessInfo(context.Background(), 42, proc)
 
 	if err == nil {
 		t.Fatal("expected name error")
@@ -68,7 +106,7 @@ func TestGetProcessInfoReturnsMemoryErrors(t *testing.T) {
 	proc := testSystemProcess()
 	proc.memoryErr = errors.New("memory denied")
 
-	_, err := getProcessInfo(context.Background(), 42, proc)
+	_, err := NewLister().getProcessInfo(context.Background(), 42, proc)
 
 	if err == nil {
 		t.Fatal("expected memory error")
@@ -79,7 +117,7 @@ func TestGetProcessInfoReturnsCreateTimeErrors(t *testing.T) {
 	proc := testSystemProcess()
 	proc.createTimeErr = errors.New("create time denied")
 
-	_, err := getProcessInfo(context.Background(), 42, proc)
+	_, err := NewLister().getProcessInfo(context.Background(), 42, proc)
 
 	if err == nil {
 		t.Fatal("expected create time error")
@@ -93,7 +131,7 @@ func TestGetProcessInfoDefaultsOptionalMetadataErrors(t *testing.T) {
 	proc.cmdlineErr = errors.New("command denied")
 	proc.cwdErr = errors.New("cwd denied")
 
-	info, err := getProcessInfo(context.Background(), 42, proc)
+	info, err := NewLister().getProcessInfo(context.Background(), 42, proc)
 	if err != nil {
 		t.Fatalf("get process info: %v", err)
 	}

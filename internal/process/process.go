@@ -31,9 +31,10 @@ type Lister interface {
 }
 
 type GopsutilLister struct {
-	mu      sync.Mutex
-	samples map[int32]cpuSample
-	now     func() time.Time
+	mu           sync.Mutex
+	samples      map[int32]cpuSample
+	now          func() time.Time
+	trackingOnly bool
 }
 
 type systemProcess interface {
@@ -54,6 +55,10 @@ var listProcesses = process.ProcessesWithContext
 
 func NewLister() *GopsutilLister {
 	return &GopsutilLister{now: time.Now}
+}
+
+func NewTrackingLister() *GopsutilLister {
+	return &GopsutilLister{trackingOnly: true}
 }
 
 func CreateTime(ctx context.Context, pid int32) (int64, error) {
@@ -82,7 +87,8 @@ func IsGone(err error) bool {
 func (l *GopsutilLister) List(ctx context.Context) ([]Process, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.samples == nil {
+	needsBaseline := !l.trackingOnly && l.samples == nil
+	if needsBaseline {
 		if _, err := l.list(ctx); err != nil {
 			return nil, err
 		}
@@ -103,27 +109,49 @@ func (l *GopsutilLister) list(ctx context.Context) ([]Process, error) {
 
 func (l *GopsutilLister) snapshot(ctx context.Context, procs []*process.Process) []Process {
 	result := make([]Process, 0, len(procs))
-	samples := make(map[int32]cpuSample, len(procs))
+	var samples map[int32]cpuSample
+	if !l.trackingOnly {
+		samples = make(map[int32]cpuSample, len(procs))
+	}
 	for _, p := range procs {
 		native := nativeProcess{p}
-		info, err := getProcessInfo(ctx, p.Pid, native)
+		info, err := l.getProcessInfo(ctx, p.Pid, native)
 		if err != nil {
 			continue
 		}
-		info.CPUPercent = l.sampleCPU(ctx, info, p, samples)
+		if !l.trackingOnly {
+			info.CPUPercent = l.sampleCPU(ctx, info, p, samples)
+		}
 		result = append(result, info)
 	}
 	l.samples = samples
 	return result
 }
 
-func getProcessInfo(ctx context.Context, pid int32, p systemProcess) (info Process, err error) {
-	info.PID = pid
-	info.Name, err = p.NameWithContext(ctx)
+func (l *GopsutilLister) getProcessInfo(
+	ctx context.Context,
+	pid int32,
+	p systemProcess,
+) (Process, error) {
+	info, err := processIdentity(ctx, pid, p)
 	if err != nil {
 		return Process{}, err
 	}
-	info.MemoryMB, err = memoryMB(ctx, p)
+	if !l.trackingOnly {
+		info.MemoryMB, err = memoryMB(ctx, p)
+		if err != nil {
+			return Process{}, err
+		}
+	}
+	info.ParentPID = parentPID(ctx, p)
+	info.CommandLine = commandLine(ctx, p)
+	info.Cwd = cwd(ctx, p)
+	return info, nil
+}
+
+func processIdentity(ctx context.Context, pid int32, p systemProcess) (info Process, err error) {
+	info.PID = pid
+	info.Name, err = p.NameWithContext(ctx)
 	if err != nil {
 		return Process{}, err
 	}
@@ -131,9 +159,6 @@ func getProcessInfo(ctx context.Context, pid int32, p systemProcess) (info Proce
 	if err != nil {
 		return Process{}, err
 	}
-	info.ParentPID = parentPID(ctx, p)
-	info.CommandLine = commandLine(ctx, p)
-	info.Cwd = cwd(ctx, p)
 	return info, nil
 }
 

@@ -85,6 +85,7 @@ type application struct {
 type commandDependencies struct {
 	now              func() time.Time
 	newLister        func() process.Lister
+	newDaemonLister  func() process.Lister
 	newScanner       func(*config.Config, process.Lister) processScanner
 	newAudit         func() (auditStore, error)
 	newLifecycle     func() (lifecycleStore, error)
@@ -105,6 +106,7 @@ func defaultDependencies() commandDependencies {
 	return commandDependencies{
 		now:              time.Now,
 		newLister:        func() process.Lister { return process.NewLister() },
+		newDaemonLister:  func() process.Lister { return process.NewTrackingLister() },
 		newScanner:       func(cfg *config.Config, lister process.Lister) processScanner { return cleanup.NewScanner(cfg, lister) },
 		newAudit:         func() (auditStore, error) { return audit.DefaultLog() },
 		newLifecycle:     func() (lifecycleStore, error) { return lifecycle.DefaultStore() },
@@ -943,7 +945,7 @@ func (a application) newDaemon(
 	if a.deps.newDaemon != nil {
 		return a.deps.newDaemon(cfg, store, log)
 	}
-	lister := a.deps.newLister()
+	lister := a.deps.newDaemonLister()
 	processKiller := a.deps.newKiller()
 	options := lifecycle.RunnerOptions{
 		AfterCleanup: a.notifyCleanupOutcomes,

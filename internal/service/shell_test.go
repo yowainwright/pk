@@ -19,12 +19,21 @@ func TestZshPromptRecordsCommandCompletion(t *testing.T) {
 			events := readFile(t, eventsPath)
 			assertZshEventCount(t, events, "command.start", 1)
 			assertZshEventCount(t, events, "command.finish", 1)
-			assertZshEventCount(t, events, "session.inactive", 2)
+			assertZshEventCount(t, events, "session.inactive", 1)
 			if !strings.Contains(events, "--exit-code "+exitCode+"\n") {
 				t.Fatalf("missing command exit code %s:\n%s", exitCode, events)
 			}
 		})
 	}
+}
+
+func TestZshPromptFallsBackWhenCommandFinishFails(t *testing.T) {
+	installer, eventsPath := zshFixture(t)
+	t.Setenv("PK_TEST_FINISH_FAIL", "1")
+	runZshPrompt(t, installer, eventsPath, "7")
+	events := readFile(t, eventsPath)
+	assertZshEventCount(t, events, "command.finish", 1)
+	assertZshEventCount(t, events, "session.inactive", 2)
 }
 
 func TestZshStartupChecksOnceAndStaysQuiet(t *testing.T) {
@@ -244,6 +253,9 @@ if [ "$1" = "__session-id" ]; then
   exit 0
 fi
 printf '%s\n' "$*" >> "$PK_TEST_EVENT_LOG"
+if [ "${3:-}" = "command.finish" ] && [ "${PK_TEST_FINISH_FAIL:-0}" = "1" ]; then
+  exit 1
+fi
 if [ "$1" = "__check" ]; then
   if [ -n "${PK_TEST_CHECK_READY:-}" ]; then
     for attempt in 1 2 3 4 5 6 7 8 9 10; do

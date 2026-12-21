@@ -44,8 +44,6 @@ type Runner struct {
 	failedCleanups map[string]bool
 }
 
-const maxAppliedEventIDs = 2048
-
 func NewRunner(
 	cfg *config.Config,
 	lister process.Lister,
@@ -85,15 +83,11 @@ func (r *Runner) Tick(ctx context.Context) error {
 		return r.saveError(state, err)
 	}
 	state = r.applyCurrentEvents(state, events)
-	procs, err := r.lister.List(ctx)
+	state, counts, err := r.reconcile(ctx, state)
 	if err != nil {
 		return r.saveError(state, err)
 	}
-	state, counts, err := r.reconcile(ctx, state, procs)
-	if err != nil {
-		return r.saveError(state, err)
-	}
-	return r.finishTick(ctx, state, events, counts)
+	return r.finishTick(ctx, state, counts)
 }
 
 func (r *Runner) applyCurrentEvents(
@@ -131,11 +125,9 @@ func (r *Runner) removeEarlierSessions(state *State) {
 func (r *Runner) finishTick(
 	ctx context.Context,
 	state State,
-	events []Event,
 	counts audit.Counts,
 ) error {
 	setDaemonState(&state, os.Getpid(), r.startedAt, r.now())
-	retainAppliedEvents(&state, events)
 	r.retainCleanupFailures(state)
 	if err := r.store.SaveState(state); err != nil {
 		return err
@@ -203,42 +195,19 @@ func (r *Runner) saveError(state State, cause error) error {
 
 func applyEvents(state State, events []Event) State {
 	state.Ensure()
+	// Only the batch still awaiting acknowledgement can be replayed after a restart.
+	previous := state.AppliedEvents
+	state.AppliedEvents = make(map[string]bool, len(events))
 	for _, event := range events {
-		if state.AppliedEvents[event.EventID] {
+		id := event.EventID
+		applied := previous[id] || state.AppliedEvents[id]
+		state.AppliedEvents[id] = true
+		if applied {
 			continue
 		}
 		state = applyEvent(state, event)
-		state.AppliedEvents[event.EventID] = true
 	}
 	return state
-}
-
-func retainAppliedEvents(state *State, events []Event) {
-	if len(state.AppliedEvents) <= maxAppliedEventIDs {
-		return
-	}
-	current := currentEventIDs(events)
-	pruneAppliedEvents(state.AppliedEvents, current)
-}
-
-func currentEventIDs(events []Event) map[string]bool {
-	current := make(map[string]bool, len(events))
-	for _, event := range events {
-		current[event.EventID] = true
-	}
-	return current
-}
-
-func pruneAppliedEvents(applied map[string]bool, current map[string]bool) {
-	for eventID := range applied {
-		if len(applied) <= maxAppliedEventIDs {
-			return
-		}
-		if current[eventID] {
-			continue
-		}
-		delete(applied, eventID)
-	}
 }
 
 func applyEvent(state State, event Event) State {
@@ -440,8 +409,14 @@ func markSessionEnded(session *TerminalSession, at time.Time) {
 func (r *Runner) reconcile(
 	ctx context.Context,
 	state State,
-	procs []process.Process,
 ) (State, audit.Counts, error) {
+	if !needsProcessScan(state) {
+		return state, audit.Counts{}, ctx.Err()
+	}
+	procs, err := r.lister.List(ctx)
+	if err != nil {
+		return state, audit.Counts{}, err
+	}
 	live := liveProcesses(procs)
 	state, deferred := r.reconcileSessions(ctx, state, procs, live)
 	if err := ctx.Err(); err != nil {
@@ -449,6 +424,18 @@ func (r *Runner) reconcile(
 	}
 	state, counts := r.killEligible(ctx, state, live, deferred)
 	return state, counts, nil
+}
+
+func needsProcessScan(state State) bool {
+	if len(state.Processes) > 0 {
+		return true
+	}
+	for _, session := range state.Sessions {
+		if !sessionEnded(session) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Runner) reconcileSessions(
@@ -644,9 +631,9 @@ func (r *Runner) killIfEligible(
 		return r.pruneMissingProcess(ctx, state, managed.ProcessKey), audit.Counts{}
 	}
 	session := state.Sessions[managed.TerminalSessionID]
-	reason, ok := r.killReason(state, session)
-	if !ok {
-		return state, audit.Counts{}
+	reason, eligible := r.killReason(state, session)
+	if !eligible {
+		return clearProtection(state, key, managed), audit.Counts{}
 	}
 	state.LastDecision = reason + ": " + managed.TerminalSessionID
 	return r.handleEligibleProcess(ctx, state, key, proc, reason)
@@ -659,30 +646,45 @@ func (r *Runner) handleEligibleProcess(
 	proc process.Process,
 	reason string,
 ) (State, audit.Counts) {
-	protected, err := r.skipProtected(proc, reason)
-	if err != nil {
-		state.LastError = err.Error()
+	if r.cfg.IsProtected(proc.Name) {
+		return r.recordProtection(state, key, proc, reason), audit.Counts{}
 	}
-	if protected {
-		return state, audit.Counts{}
-	}
-	return r.killManagedProcess(ctx, state, key, proc, reason)
-}
-
-func (r *Runner) killManagedProcess(
-	ctx context.Context,
-	state State,
-	key string,
-	proc process.Process,
-	reason string,
-) (State, audit.Counts) {
-	err := r.kill(ctx, proc, reason)
-	if err != nil {
+	if err := r.kill(ctx, proc, reason); err != nil {
 		state.LastError = err.Error()
+		state = clearProtection(state, key, state.Processes[key])
 		return state, r.recordCleanupFailure(key)
 	}
 	delete(state.Processes, key)
 	return state, audit.Counts{Successes: 1}
+}
+
+func (r *Runner) recordProtection(
+	state State,
+	key string,
+	proc process.Process,
+	reason string,
+) State {
+	managed := state.Processes[key]
+	if managed.ProtectedReason == reason {
+		return state
+	}
+	reasons := []string{reason, "protected-process"}
+	applied := false
+	if err := r.recordDecision(proc, reasons, applied, ""); err != nil {
+		state.LastError = err.Error()
+		return state
+	}
+	managed.ProtectedReason = reason
+	state.Processes[key] = managed
+	return state
+}
+
+func clearProtection(state State, key string, managed ManagedProcess) State {
+	if managed.ProtectedReason != "" {
+		managed.ProtectedReason = ""
+		state.Processes[key] = managed
+	}
+	return state
 }
 
 func (r *Runner) recordCleanupFailure(key string) audit.Counts {
@@ -694,15 +696,6 @@ func (r *Runner) recordCleanupFailure(key string) audit.Counts {
 	}
 	r.failedCleanups[key] = true
 	return audit.Counts{Failures: 1}
-}
-
-func (r *Runner) skipProtected(proc process.Process, reason string) (bool, error) {
-	if !r.cfg.IsProtected(proc.Name) {
-		return false, nil
-	}
-	applied := false
-	reasons := []string{reason, "protected-process"}
-	return true, r.recordDecision(proc, reasons, applied, "")
 }
 
 func (r *Runner) killReason(

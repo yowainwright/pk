@@ -82,6 +82,7 @@ type ManagedProcess struct {
 	LastParentPID     int32      `json:"last_parent_pid"`
 	Name              string     `json:"name"`
 	Cwd               string     `json:"cwd,omitempty"`
+	ProtectedReason   string     `json:"protected_reason,omitempty"`
 }
 
 type DaemonState struct {

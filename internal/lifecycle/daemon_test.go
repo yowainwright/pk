@@ -127,6 +127,53 @@ func TestTickDoesNotNotifyForProtectedProcesses(t *testing.T) {
 	requireNoError(t, runner.Tick(t.Context()))
 }
 
+func TestTickRecordsProtectionOnceAcrossRestarts(t *testing.T) {
+	store, _ := notificationRunner()
+	disk := NewStore(t.TempDir())
+	requireNoError(t, disk.SaveState(store.state))
+	for _, event := range store.events {
+		requireNoError(t, disk.Append(event))
+	}
+	for range 2 {
+		runner := testRunner(store, nil)
+		runner.store = disk
+		runner.cfg.Protected = append(runner.cfg.Protected, childProcess().Name)
+		assertTickSucceeds(t, runner)
+	}
+	if len(store.auditEvents) != 2 {
+		t.Fatalf("expected one skip for each of two processes, got %+v", store.auditEvents)
+	}
+}
+
+func TestTickRetriesFailedProtectionAudit(t *testing.T) {
+	store, runner := notificationRunner()
+	runner.cfg.Protected = append(runner.cfg.Protected, childProcess().Name)
+	store.auditErr = errors.New("disk full")
+	assertTickSucceeds(t, runner)
+	store.auditErr = nil
+	assertTickSucceeds(t, runner)
+	assertTickSucceeds(t, runner)
+	if len(store.auditEvents) != 2 {
+		t.Fatalf("expected both skipped processes to be recorded once, got %+v", store.auditEvents)
+	}
+}
+
+func TestTickRecordsRenewedProtectionAfterFailedKill(t *testing.T) {
+	store, runner := notificationRunner()
+	runner.killer = &fakeKiller{err: os.ErrPermission}
+	protected := []string{childProcess().Name}
+	runner.cfg.Protected = protected
+	assertTickSucceeds(t, runner)
+	runner.cfg.Protected = nil
+	assertTickSucceeds(t, runner)
+	runner.cfg.Protected = protected
+	assertTickSucceeds(t, runner)
+	assertTickSucceeds(t, runner)
+	if len(store.auditEvents) != 6 {
+		t.Fatalf("expected two skips, two attempts, then two skips, got %+v", store.auditEvents)
+	}
+}
+
 func notificationRunner() (*fakeStore, *Runner) {
 	store := newFakeStore(sessionStartEvent(), sessionStopEvent())
 	first := managedChild()
@@ -510,17 +557,75 @@ func TestTickAcknowledgesTakenEvents(t *testing.T) {
 	}
 }
 
-func TestTickKeepsAppliedEventsBounded(t *testing.T) {
+func TestTickSkipsProcessScanWithoutLiveSessionsOrTrackedProcesses(t *testing.T) {
+	store := newFakeStore()
+	store.listErr = errors.New("unexpected process scan")
+	runner := testRunner(store, nil)
+	assertTickSucceeds(t, runner)
+	store.events = []Event{sessionStartEvent(), sessionStopEvent()}
+	store.acknowledged = false
+	assertTickSucceeds(t, runner)
+	if !store.acknowledged {
+		t.Fatal("idle tick did not acknowledge events")
+	}
+	lastTick := store.state.Daemon.LastTickAt
+	if !lastTick.Equal(testNow) {
+		t.Fatal("idle tick did not update the heartbeat")
+	}
+}
+
+func TestTickDiscoversChildrenAfterCommandFinish(t *testing.T) {
+	finish := sessionStartEvent()
+	finish.Kind = KindCommandFinish
+	finish.EventID = "finish"
+	finish.ObservedAt = testNow
+	store := newFakeStore(sessionStartEvent(), finish)
+	store.procs = []process.Process{shellProcess(), childProcess()}
+	assertTickSucceeds(t, testRunner(store, nil))
+	session := store.state.Sessions[finish.TerminalSessionID]
+	if session.Active {
+		t.Fatal("command.finish should mark the shell inactive")
+	}
+	if _, tracked := store.state.Processes[childProcessKey()]; !tracked {
+		t.Fatal("inactive shell's child was not discovered")
+	}
+}
+
+func TestTickKeepsOnlyCurrentBatchIDs(t *testing.T) {
 	store := newFakeStore(sessionStartEvent())
 	runner := testRunner(store, nil)
 	store.procs = []process.Process{shellProcess()}
-	fillAppliedEvents(store.state.AppliedEvents, maxAppliedEventIDs+10)
-
-	if err := runner.Tick(context.Background()); err != nil {
-		t.Fatalf("tick: %v", err)
+	store.state.AppliedEvents["acknowledged"] = true
+	assertTickSucceeds(t, runner)
+	ids := store.state.AppliedEvents
+	valid := len(ids) == 1 && ids[store.events[0].EventID]
+	if !valid {
+		t.Fatalf("unexpected retained events: %v", ids)
 	}
-	if len(store.state.AppliedEvents) > maxAppliedEventIDs {
-		t.Fatalf("expected bounded applied events, got %d", len(store.state.AppliedEvents))
+	store.events = nil
+	assertTickSucceeds(t, runner)
+	if len(store.state.AppliedEvents) != 0 {
+		t.Fatalf("retained events after acknowledgement: %v", store.state.AppliedEvents)
+	}
+}
+
+func TestTickDoesNotReplayEventsWhenAcknowledgementFails(t *testing.T) {
+	start := sessionStartEvent()
+	store := newFakeStore(start)
+	store.shellErr = os.ErrNotExist
+	store.ackErr = errors.New("acknowledgement failed")
+	for range 2 {
+		err := testRunner(store, nil).Tick(t.Context())
+		if !errors.Is(err, store.ackErr) {
+			t.Fatalf("expected acknowledgement error, got %v", err)
+		}
+		store.shellErr = nil
+	}
+	store.ackErr = nil
+	assertTickSucceeds(t, testRunner(store, nil))
+	session := store.state.Sessions[start.TerminalSessionID]
+	if session.Exists {
+		t.Fatal("replaying session.start resurrected an ended session")
 	}
 }
 
@@ -532,6 +637,7 @@ type fakeStore struct {
 	shellCreateTime int64
 	shellErr        error
 	acknowledged    bool
+	ackErr          error
 	auditEvents     []audit.Event
 	auditErr        error
 }
@@ -577,8 +683,8 @@ func (s *fakeStore) TakeEvents() ([]Event, error) {
 }
 
 func (s *fakeStore) AcknowledgeEvents() error {
-	s.acknowledged = true
-	return nil
+	s.acknowledged = s.ackErr == nil
+	return s.ackErr
 }
 
 func (s *fakeStore) LoadState() (State, error) {
@@ -604,16 +710,6 @@ func (s *fakeStore) Record(event audit.Event) error {
 	}
 	s.auditEvents = append(s.auditEvents, event)
 	return nil
-}
-
-func fillAppliedEvents(applied map[string]bool, count int) {
-	for index := 0; index < count; index++ {
-		applied[appliedEventID(index)] = true
-	}
-}
-
-func appliedEventID(index int) string {
-	return "event-" + fmt.Sprint(index)
 }
 
 type fakeKiller struct {

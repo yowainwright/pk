@@ -48,16 +48,12 @@ _pk_preexec() {
   _pk_emit command.start
 }
 
-_pk_finish_command() {
-  local exit_code="${1:?}"
-  [[ "$_pk_command_active" = "1" ]] || return 0
-  _pk_emit command.finish "$exit_code"
-  _pk_command_active=0
-}
-
 _pk_precmd() {
   local exit_code="$?"
-  _pk_finish_command "$exit_code"
+  if [[ "$_pk_command_active" = "1" ]]; then
+    _pk_command_active=0
+    _pk_emit command.finish "$exit_code" && return 0
+  fi
   _pk_emit session.inactive
 }
 

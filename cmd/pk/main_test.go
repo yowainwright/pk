@@ -1133,7 +1133,7 @@ func notificationDaemon(t *testing.T) (*commandTestDeps, commandRunner) {
 	deps.audit.readErr = errors.New("must not read history")
 	proc := process.Process{PID: 42, CreateTime: 100, Name: "node"}
 	lister := fakeCommandLister{procs: []process.Process{proc}}
-	deps.dependencies.newLister = func() process.Lister { return lister }
+	deps.dependencies.newDaemonLister = func() process.Lister { return lister }
 	state := &deps.lifecycle.state
 	key := lifecycle.ProcessKey{PID: proc.PID, CreateTime: proc.CreateTime}
 	managed := lifecycle.ManagedProcess{ProcessKey: key, TerminalSessionID: "ended"}
@@ -1504,6 +1504,7 @@ func commandDeps(t *testing.T) *commandTestDeps {
 func installCommandDeps(t *testing.T, deps *commandTestDeps) {
 	t.Helper()
 	deps.dependencies.newLister = func() process.Lister { return fakeCommandLister{} }
+	deps.dependencies.newDaemonLister = deps.dependencies.newLister
 	deps.dependencies.newScanner = func(cfg *config.Config, lister process.Lister) processScanner {
 		deps.cfg = cfg
 		return deps.scanner
