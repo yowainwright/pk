@@ -21,8 +21,8 @@ write_fake_go() {
   cat > "$fixture/bin/go" << 'EOF'
 #!/usr/bin/env sh
 case "$*" in
-  'version -m '*) printf 'linter: go1.27.2\n' ;;
-  'env GOVERSION') printf 'go1.27.2\n' ;;
+  'version -m '*) printf 'linter: go1.27.5\n' ;;
+  'env GOVERSION') printf 'go1.27.5\n' ;;
   'vet ./...') exit "${VET_STATUS:-0}" ;;
 esac
 EOF
