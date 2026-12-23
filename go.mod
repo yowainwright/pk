@@ -1,6 +1,6 @@
 module github.com/yowainwright/pk
 
-go 1.27.2
+go 1.27.5
 
 require (
 	github.com/shirou/gopsutil/v4 v4.26.11
@@ -14,5 +14,5 @@ require (
 	github.com/power-devops/perfstat v0.0.0-20260916203055-22a1a467d9f0 // indirect
 	github.com/tklauser/numcpus v0.12.0 // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 )
